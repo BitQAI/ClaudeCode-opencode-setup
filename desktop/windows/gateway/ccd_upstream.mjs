@@ -27,10 +27,22 @@ export function sessionId(clientHeaders, payload) {
   return crypto.randomUUID();
 }
 
+// 上游认识的 effort 档位
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+
 export function rewrite(payload, route, options = {}) {
   payload.model = route.model;
   if (!payload.output_config || typeof payload.output_config !== "object") payload.output_config = {};
-  if (options.forceEffort !== false) payload.output_config.effort = route.effort;
+  if (options.forceEffort !== false) {
+    // 路由不支持客户端选档位时，强制用配置值
+    payload.output_config.effort = route.effort;
+  } else if (route.effort_mode === "client") {
+    // 客户端能选 effort 就按它选的走；非法值回退到配置值
+    const requested = payload.output_config.effort;
+    payload.output_config.effort = EFFORT_LEVELS.includes(requested) ? requested : route.effort;
+  } else {
+    payload.output_config.effort = route.effort;
+  }
   // 客户端（如桌面端 Claude Code）会要求 thinking.budget_tokens=32000，
   // 导致模型思考很久、回复很慢；这里限制思考预算，提升体感速度。
   const cap = options.thinkingBudgetCap;

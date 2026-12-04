@@ -12,6 +12,8 @@
 #
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+
 SCRIPT_VERSION="1.0.0"
 REPO_SLUG="BitQAI/ClaudeCode-opencode-setup"
 REPO_BRANCH="main"
@@ -37,6 +39,8 @@ Claude Desktop × OpenCode Go 配置脚本
 
   (无参数)               安装 / 更新（备份 → 写网关配置 → 写 3P profile → 装 LaunchAgent）
   --key [sk-xxxx]        查看 / 设置 OpenCode Go API Key
+  --exa <EXA_API_KEY>    接入 Exa 搜索 MCP（替代不可靠的内置 web_search）
+  --exa-remove           移除 Exa MCP 注册
   --port <端口>          修改网关监听端口（默认 8799）
   --effort <级别>        修改推理强度 low|medium|high|xhigh|max（默认 max）
   --local-title <on|off> 标题请求是否由网关本地应答（默认 off，开启可省一次上游调用）
@@ -245,6 +249,22 @@ do_tune() {
   ok "设置已更新"
 }
 
+do_exa() {
+  detect_env
+  local key="${1:-}"
+  [ -n "$key" ] || die "--exa 需要 Exa API Key"
+  local script="$SCRIPT_DIR/mcp/setup-exa-mcp.sh"
+  [ -f "$script" ] || die "缺少 mcp/setup-exa-mcp.sh（请从仓库运行本脚本）"
+  bash "$script" --key "$key"
+  ok "Exa MCP 已接入（重启 Claude Desktop 后生效）"
+}
+
+do_exa_remove() {
+  local script="$SCRIPT_DIR/mcp/setup-exa-mcp.sh"
+  [ -f "$script" ] || die "缺少 mcp/setup-exa-mcp.sh"
+  bash "$script" --remove
+}
+
 do_status() {
   detect_env
   config_cli show 2>/dev/null || warn "尚未安装（缺少 $CONFIG_FILE）"
@@ -303,6 +323,8 @@ main() {
     --port)         TUNE_PORT="${2:-}"; do_tune ;;
     --effort)       TUNE_EFFORT="${2:-}"; do_tune ;;
     --local-title)  TUNE_LOCAL_TITLE="${2:-}"; do_tune ;;
+    --exa)          do_exa "${2:-}" ;;
+    --exa-remove)   do_exa_remove ;;
     --status)       do_status ;;
     --restore)      do_restore ;;
     --update)       do_update ;;

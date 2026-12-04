@@ -187,7 +187,18 @@ blockedAt       = effectiveWindow − 3000
 | `mcp__exa__web_fetch_exa` | 抓取指定 URL 的完整 markdown |
 | `agent_run` | 多步研究 Agent（默认关闭，需在 env 加 `ENABLED_TOOLS` 才启用） |
 
-### 6.3 强制策略
+### 6.3 一键安装（推荐）
+
+```bash
+bash setup-exa-mcp.sh --key <EXA_API_KEY>   # 安装 exa-mcp-server + 注册 stdio MCP + 写入策略
+bash setup-exa-mcp.sh --status              # 检查注册形态是否合法
+bash setup-exa-mcp.sh --remove              # 只移除 mcpServers.exa，保留已装文件
+```
+
+或通过主安装脚本：`bash setup-desktop-opencode.sh --exa <EXA_API_KEY>`。
+脚本会先备份 `claude_desktop_config.json` 和 `CLAUDE.md`，再写入。
+
+### 6.4 强制策略
 
 1. `~/.claude/CLAUDE.md` 已写入"联网检索强制使用 Exa"的规范，覆盖 CLI 与 Desktop 会话。
 2. 如需彻底断掉内置搜索这条退路，可在 Desktop 偏好里设
@@ -236,6 +247,7 @@ usage-log.account-<id>.csv         # 历史账号
 | 压缩 | `autoCompactWindow`（共用） | 同左 |
 | 搜索 | Exa MCP（Desktop 注入） | 需自行配置 MCP 或用内置 |
 | 配置目录 | `Claude-3p/` | `~/.claude/`（或 `CLAUDE_CONFIG_DIR`） |
+| Windows 版 | 同一套规则，Node 实现（`desktop/windows/`）：动态发现/协议白名单/额度查询已对齐，`probe` 与一键换 key 未实现 | — |
 
 `~/.claude/settings.json` 的 `env` 块曾指向"绕过网关直连上游 + 废弃模型"，
 已清空；现在只保留 `autoCompactWindow` 和常规偏好，避免与网关路由打架。

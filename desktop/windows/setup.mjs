@@ -227,7 +227,7 @@ function restartApp() {
 async function doInstall() {
   ensureBackup();
   fs.mkdirSync(GATEWAY_DIR, { recursive: true });
-  for (const f of ["ccd_config.mjs", "ccd_upstream.mjs", "ccd_gateway.mjs", "ccd_profile.mjs"]) {
+  for (const f of ["ccd_config.mjs", "ccd_upstream.mjs", "ccd_routes.mjs", "ccd_gateway.mjs", "ccd_profile.mjs", "ccd_usage.mjs"]) {
     fs.copyFileSync(path.join(__dirname, "gateway", f), path.join(GATEWAY_DIR, f));
   }
   // 自安装：之后可以直接用安装目录里那份 setup.mjs 做 --status / --key

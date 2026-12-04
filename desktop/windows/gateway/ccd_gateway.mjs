@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 
 import * as cfg from "./ccd_config.mjs";
+import { RouteTable, canonical } from "./ccd_routes.mjs";
 import * as upstream from "./ccd_upstream.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -43,17 +44,42 @@ function sendError(res, status, kind, message) {
 // Anthropic 风格模型名（claude-*）走路由表；其它名字（opencode 的模型名）原样透传
 const UPSTREAM_HINT = /^(deepseek|glm|kimi|qwen|minimax|gpt|gro(k|4)|muse|omen|hy\d|beam|step|longcat|mimo|gemma|luna|spark|contributor)/i;
 
-function routeFor(config, requested) {
-  const routes = cfg.routesByName(config);
-  const route = routes[requested];
-  if (route) return route;
+async function routeFor(config, table, requested) {
+  // 终端 Claude Code 直接使用上游模型名时，原样透传
   if (requested && !/^claude-/i.test(requested) && UPSTREAM_HINT.test(requested)) {
-    // 终端 Claude Code 直接使用上游模型名时，原样透传
-    return { name: requested, label: requested, model: requested, effort: config.default_effort };
+    return { name: requested, label: requested, model: requested,
+             effort: config.default_effort, effort_mode: "fixed", supports1m: false };
   }
-  const fallback = config.routes[0];
-  appendLog(`WARN unknown route '${requested}' -> fallback ${fallback.name}`);
-  return fallback;
+  if (config.free_scan && config.free_scan.enabled === false) {
+    // 关掉动态发现时退回静态 routes，仍按规范化名字匹配
+    const routes = cfg.expandedRoutes(config);
+    for (const r of routes) if (r.name === requested) return r;
+    const target = canonical(requested);
+    for (const r of routes) if (canonical(r.name) === target) return r;
+    return null;
+  }
+  return table.lookup(requested);
+}
+
+
+// 动态路由表：每个进程一份，按 free_scan.max_age_seconds 自动刷新
+const TABLES = new WeakMap();
+function getTable(config) {
+  let table = TABLES.get(config);
+  if (!table) {
+    table = new RouteTable(config);
+    TABLES.set(config, table);
+  }
+  return table;
+}
+
+function data_routes(config, table) {
+  if (config.free_scan && config.free_scan.enabled === false) {
+    return cfg.expandedRoutes(config).map((r) => ({
+      type: "model", id: r.name, display_name: r.label, created_at: "2026-01-01T00:00:00Z",
+    }));
+  }
+  return table.modelsPayload(config.context_window_tokens);
 }
 
 function readBody(req) {
@@ -71,11 +97,14 @@ async function handle(req, res, config) {
   const pathname = url.pathname;
 
   if (req.method === "GET" && pathname.replace(/\/+$/, "").endsWith("/v1/models")) {
-    const data = cfg.expandedRoutes(config).map((r) => ({
-      type: "model", id: r.name, display_name: r.label, created_at: "2026-01-01T00:00:00Z",
-    }));
-    appendLog(`GET /v1/models -> ${data.length} routes`);
-    sendJson(res, 200, { data, has_more: false, first_id: data[0].id, last_id: data[data.length - 1].id });
+    const table = await getTable(config);
+    const data = data_routes(config, table);
+    appendLog(`GET /v1/models -> ${data.map((r) => r.id).join(", ") || "(empty)"}`);
+    sendJson(res, 200, {
+      data, has_more: false,
+      first_id: data.length ? data[0].id : null,
+      last_id: data.length ? data[data.length - 1].id : null,
+    });
     return;
   }
 
@@ -89,8 +118,15 @@ async function handle(req, res, config) {
       return;
     }
     const requested = String(payload.model || "");
-    const route = routeFor(config, requested);
+    const table = await getTable(config);
+    if (config.free_scan && config.free_scan.enabled !== false) await table.ensureFresh();
+    const route = await routeFor(config, table, requested);
     appendLog(`recv POST ${pathname} model=${requested || "(无)"} bytes=${raw.length}`);
+    if (!route) {
+      appendLog(`WARN unknown route ${JSON.stringify(requested)}`);
+      sendError(res, 400, "invalid_request_error", `unknown model ${JSON.stringify(requested)}`);
+      return;
+    }
 
     // count_tokens：上游（OpenCode Go）不实现该端点，本地估算后直接返回，避免 CLI 卡住
     if (pathname.startsWith("/v1/messages/count_tokens")) {
@@ -102,7 +138,7 @@ async function handle(req, res, config) {
     }
 
     payload = upstream.rewrite(payload, route, {
-      forceEffort: config.force_effort !== false,
+      forceEffort: route.effort_mode !== "client" && config.force_effort !== false,
       thinkingBudgetCap: config.thinking_budget_cap,
     });
 

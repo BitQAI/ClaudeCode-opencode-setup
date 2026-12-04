@@ -62,21 +62,52 @@ a loopback process that only translates.
 
 ## 2. Model mapping
 
-| Desktop entry (Anthropic id) | Shown in picker | Upstream model | Effort |
-|---|---|---|---|
-| `claude-sonnet-4-5` | DeepSeek V4.1 Flash · max | `deepseek-v4.1-flash` | `max` |
-| `claude-opus-4-5` | DeepSeek V4 Pro | `deepseek-v4-pro` | `max` |
-| `claude-haiku-4-5` | DeepSeek V4 Flash | `deepseek-v4-flash` | `max` |
-| `claude-sonnet-4-5[1m]` | DeepSeek V4.1 Flash · max · 1M | `deepseek-v4.1-flash` | `max` |
-| `claude-opus-4-5[1m]` | DeepSeek V4 Pro · 1M | `deepseek-v4-pro` | `max` |
-| `claude-haiku-4-5[1m]` | DeepSeek V4 Flash · 1M | `deepseek-v4-flash` | `max` |
+The list is not hard-coded: the 3P profile carries no `inferenceModels`, so Desktop asks the gateway for
+`/v1/models` on every launch, and the gateway answers from the upstream `GET /v1/models` catalog. Rotating a key
+or a newly published model shows up after a restart, with no config edits.
 
-**Pick a `· 1M` entry for long sessions.** `[1m]` is Claude Code's built-in long-context alias; the gateway derives it
-for every route, and the CLI strips it before the request leaves the machine, so the upstream never sees it.
-Without it the auto-compact window is clamped to 200K and long sessions compact every **~168K tokens** (see §7).
+### 2.1 Only models that can actually chat
 
-**The default (Sonnet) slot is `deepseek-v4.1-flash` + `max`**, working out of the box.
-Change effort for all slots with `--effort`, or edit `routes` in `~/.claude-desktop-opencode/config.json`.
+The upstream catalog has 30+ entries and not all of them speak Anthropic `/v1/messages`. The gateway filters by
+vendor:
+
+```json
+"protocol_families": ["claude", "deepseek", "kimi", "minimax", "qwen", "hy"]
+```
+
+| Supported | Not supported (400 `ModelProtocolUnsupported`) |
+|---|---|
+| `claude` `deepseek` `kimi` `minimax` `qwen` `hy` | `gpt` `gemini` `grok` `glm` `mimo` `longcat` `muse` `omen` `step` `beam` |
+
+When upstream adds protocol support, add the vendor name to this array. `exclude_keywords` (default
+`["embedding"]`) drops non-chat models such as embeddings.
+
+### 2.2 Three hard constraints on route names
+
+A route name must ① pass Desktop's vendor/family check (no `deepseek|minimax|…`, must contain
+`claude|sonnet|opus|haiku|fable|mythos|anthropic`); ② not collide with a canonical id from the published
+catalog, or the official name overrides the display name; ③ preferably be known to the Claude Code CLI,
+otherwise it assumes a 200K window and warns.
+
+New models therefore get `claude-mythos-*` / `claude-fable-*` names first, falling back to `claude-mythos-N`.
+
+### 2.3 Default model and effort
+
+`claude-sonnet-4-5` pins the Sonnet slot (Desktop remembers the selected id, so renaming breaks saved
+selections) and points at `deepseek-v4.1-flash` with `effort=max`.
+
+| Route family | Effort behaviour |
+|---|---|
+| `claude-mythos-*` / `claude-fable-*` | Desktop offers all five levels (low…max); the client's choice is forwarded |
+| Everything else (e.g. `claude-sonnet-4-5`) | Desktop only offers thinking mode; the configured level is forced and shown in the label (`· max`) |
+
+### 2.4 1M context
+
+Routes declare `supports1m: true`; **Desktop** then generates the `[1m]` entry itself (same upstream model plus
+the `context-1m-2025-08-07` beta header). The gateway does not need alias routes, so no duplicate entries appear.
+
+For long sessions pick a 1M entry, otherwise auto-compaction clamps to a 200K window and fires every ~167K
+tokens (the threshold math is in §10).
 
 ---
 
@@ -130,6 +161,11 @@ POST /v1/messages claude-sonnet-4-5 -> deepseek-v4.1-flash effort=max status=200
 | `bash setup-desktop-opencode.sh --local-title on` | answer session-title requests locally (default `off`) |
 | `bash setup-desktop-opencode.sh --restore` | roll back to the pre-install state and remove the LaunchAgent |
 | `bash setup-desktop-opencode.sh --update` | pull the latest script from GitHub and redeploy |
+| `bash setup-desktop-opencode.sh --exa <EXA_API_KEY>` | register Exa search MCP (replaces unreliable built-in `web_search`) |
+| `bash setup-desktop-opencode.sh --exa-remove` | remove the Exa MCP registration |
+| `ccd-key sk-xxxx` | rotate the upstream key: write config → clear route cache → restart gateway → print routes |
+| `ccd-usage` | query OpenCode quota (5h / week / month) and derive $/hour from the previous snapshot |
+| `ccd-usage --history` | show quota snapshots |
 
 The gateway can be driven directly too (`--config` accepts a custom path):
 
@@ -249,6 +285,76 @@ install and roll back independently.
 
 Desktop's built-in Chat / Projects use Anthropic server-side inference, are unaffected by this setup, and require
 no re-login.
+
+## 10. Context window and auto-compaction
+
+The window comes from `autoCompactWindow` in `~/.claude/settings.json` (the installer writes 953000). The CLI
+computes:
+
+```js
+effectiveWindow = min(modelWindow, autoCompactWindow) − min(maxOutputTokens, 20000)
+compactAt       = effectiveWindow − 13000     // compaction fires here
+warnAt          = compactAt − 20000           // warning starts
+blockedAt       = effectiveWindow − 3000      // hard block
+```
+
+`953000` maps to a compaction point of **920,000**. Note this is a ceiling: if the selected model name is unknown
+to the CLI and is not a 1M entry, the window is 200K and compaction fires at 167,000.
+
+A larger window means more context per request. At a 920K window the average call carried ~330K tokens; dropping
+the window to 200K cuts token consumption to roughly 30% — the single most effective knob when quota is tight.
+
+## 11. Quota monitoring
+
+OpenCode exposes two endpoints, and **both require `Authorization: Bearer <key>`** (`x-api-key` returns 401):
+
+| Endpoint | Returns |
+|---|---|
+| `/zen/go/v1/usage` | percentages (rolling / weekly / monthly) |
+| `/console/api/go/status` | absolute `usedMicroCents` / `limitMicroCents`, including the five-hour window |
+
+`MicroCents ÷ 1e8 = USD`. There is no per-request log (`/v1/logs` is 404), so "how much did the last hour cost"
+is answered by diffing `ccd-usage` snapshots. Measured reference: about **$0.18 per million tokens**, almost all
+of it `cache_read`.
+
+**Different keys may belong to different accounts** with separate quotas. Snapshots are therefore archived per
+account: `usage-log.csv` (current) and `usage-log.account-*.csv` (historical).
+
+## 12. Search: route everything through Exa
+
+The built-in `web_search` is an Anthropic **server tool** executed by the upstream, and availability varies by
+model:
+
+| Model | Built-in `web_search` |
+|---|---|
+| `claude-haiku-5-5` / `minimax-*` / `kimi-k3` | ✅ real search |
+| `deepseek-v4.1-flash` / `qwen*` / `hy*` | ❌ never called |
+
+Some models even **fabricate** `server_tool_use` + `web_search_tool_result` blocks that look like results but are
+invented. Registering Exa MCP and pinning a policy in `~/.claude/CLAUDE.md` is the reliable option:
+
+```bash
+bash setup-exa-mcp.sh --key <EXA_API_KEY>   # install + register + write policy
+bash setup-exa-mcp.sh --status              # inspect the registration
+bash setup-exa-mcp.sh --remove              # unregister
+```
+
+Exa is registered in `claude_desktop_config.json`, which **only accepts stdio**:
+
+```json
+"mcpServers": {
+  "exa": {
+    "command": "<install>/mcp/exa/exa-mcp",
+    "args": [],
+    "env": { "EXA_API_KEY": "<your-key>" }
+  }
+}
+```
+
+Writing `type:"http"` or `url` makes Desktop treat the entry as invalid and drop it (you get
+"Some MCP servers couldn't be loaded" on launch).
+
+The full mechanism, capability matrix and troubleshooting table live in [`docs/CONFIG.md`](docs/CONFIG.md).
 
 ## License
 

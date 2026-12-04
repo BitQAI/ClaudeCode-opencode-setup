@@ -8,11 +8,30 @@ export const CONFIG_NAME = "config.json";
 export const PID_NAME = "gateway.pid";
 export const LOG_NAME = "gateway.log";
 
+// 只固定默认模型：Desktop 会记住用户选中的 id，改名会让旧选择失效。
+// 其余模型由上游 /v1/models 动态发现（见 ccd_routes.mjs）。
 export const DEFAULT_ROUTES = [
-  { name: "claude-sonnet-4-5", label: "DeepSeek V4.1 Flash · max", model: "deepseek-v4.1-flash", effort: "max" },
-  { name: "claude-opus-4-5", label: "DeepSeek V4 Pro", model: "deepseek-v4-pro", effort: "max" },
-  { name: "claude-haiku-4-5", label: "DeepSeek V4 Flash", model: "deepseek-v4-flash", effort: "max" },
+  { name: "claude-sonnet-4-5", model: "deepseek-v4.1-flash", effort: "max", supports1m: true },
 ];
+
+// 名单顺序即优先级：先用 mythos/fable（桌面端给完整 effort 档位、且不与发布目录撞名）
+export const DEFAULT_ROUTE_POOL = [
+  "claude-mythos-5",
+  "claude-mythos-5-1",
+  "claude-mythos-preview",
+  "claude-fable-5-mythos-5",
+];
+
+export const DEFAULT_FREE_SCAN = {
+  enabled: true,
+  max_age_seconds: 60,
+  // 默认信任上游目录，不逐个探通：并发探针会触发账号限流，
+  // 之后所有模型统一回 "Model is unavailable"，反而误判。
+  probe: false,
+  list_timeout_seconds: 20,
+  protocol_families: ["claude", "deepseek", "kimi", "minimax", "qwen", "hy"],
+  exclude_keywords: ["embedding"],
+};
 
 export const DEFAULT_CONFIG = {
   listen: "127.0.0.1",
@@ -29,7 +48,13 @@ export const DEFAULT_CONFIG = {
   thinking_budget_cap: 32000,
   // 上游模型真实上下文上限（token）：用于把上游空壳 400 翻译成 prompt_too_long
   upstream_context_limit: 1000000,
+  // 桌面端 1M 变体的 max_input_tokens（/v1/models 里下发）
+  context_window_tokens: 1000000,
   routes: DEFAULT_ROUTES,
+  free_scan: DEFAULT_FREE_SCAN,
+  // 无论扫描结果如何都必须出现在列表里的模型
+  pinned_models: [],
+  route_pool: DEFAULT_ROUTE_POOL,
 };
 
 export function homeDir() {
@@ -52,13 +77,25 @@ export function logPath() {
   return path.join(stateDir(), LOG_NAME);
 }
 
+const EFFORT_CAPABLE_RE = /^(?:claude-)?(?:fable|mythos)(?:-|$)/;
+
+export function effortCapable(name) {
+  return EFFORT_CAPABLE_RE.test(String(name).trim().toLowerCase());
+}
+
 export function normalizeRoute(route) {
-  return {
-    name: String(route.name).trim(),
-    label: String(route.label || route.name),
+  const name = String(route.name).trim();
+  const normalized = {
+    name,
     model: String(route.model || route.name),
     effort: String(route.effort || DEFAULT_CONFIG.default_effort),
+    supports1m: route.supports1m !== false,
+    // 客户端能选 effort 就听客户端的，选不了就用固定值
+    effort_mode: effortCapable(name) ? "client" : "fixed",
   };
+  // 只有显式写了 label 才保留，否则由路由表按上游模型名生成
+  if (route.label) normalized.label = String(route.label);
+  return normalized;
 }
 
 export function normalize(data) {

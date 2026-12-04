@@ -62,20 +62,31 @@ node setup.mjs --restore       :: 还原（删计划任务/Run 键、还原 prof
 | 运行时 | Node（`gateway/*.mjs`） | `python3`（`gateway/*.py`） |
 | 终端/内置 Claude Code 配置 | `%USERPROFILE%\.claude\settings.json` | `~/.claude/settings.json` |
 
-## 4. 模型映射
+## 4. 模型列表与工具
 
-| 桌面端条目 | 选择器显示 | 上游真实模型 | 推理强度 |
-|---|---|---|---|
-| `claude-sonnet-4-5` | DeepSeek V4.1 Flash · max | `deepseek-v4.1-flash` | `max` |
-| `claude-opus-4-5` | DeepSeek V4 Pro | `deepseek-v4-pro` | `max` |
-| `claude-haiku-4-5` | DeepSeek V4 Flash | `deepseek-v4-flash` | `max` |
-| `claude-sonnet-4-5[1m]` | DeepSeek V4.1 Flash · max · 1M | `deepseek-v4.1-flash` | `max` |
-| `claude-opus-4-5[1m]` | DeepSeek V4 Pro · 1M | `deepseek-v4-pro` | `max` |
-| `claude-haiku-4-5[1m]` | DeepSeek V4 Flash · 1M | `deepseek-v4-flash` | `max` |
+模型列表与 macOS 版同一套规则，由 `gateway/ccd_routes.mjs` 实现：
 
-`[1m]` 是 Claude Code 内置的 1M 上下文别名，网关为每条路由自动派生；CLI 发请求前会把它去掉并附加
-`context-1m` beta，上游完全感知不到。**长会话请选带 `· 1M` 的档位**，原因见 `../README.md` §7：
-不带它是 200K 窗口，自动压缩会在 **每 ~16.8 万 tokens** 触发一次。
+- 每次启动向 OpenCode 的 `/v1/models` 取目录（`free_scan.max_age_seconds` 内复用缓存）
+- 只收录 `protocol_families` 里的厂商（`claude` `deepseek` `kimi` `minimax` `qwen` `hy`），
+  其余厂商上游会返回 400 `ModelProtocolUnsupported`
+- `exclude_keywords`（默认 `["embedding"]`）排除向量等非对话模型
+- 上游模型 → 路由名 的映射写入 `route-map.json`，重启后保持稳定
+- 路由名要过桌面端的厂商词/家族词校验，且不与发布目录撞名
+- 1M 档位由桌面端按 `supports_1m` 自行生成，服务端不再派生 `[1m]` 别名
+
+默认模型固定为 `claude-sonnet-4-5` → `deepseek-v4.1-flash`（`effort=max`）。
+`claude-mythos-*` / `claude-fable-*` 这类路由名会把客户端的 effort 选择透传给上游，
+其余路由则强制使用配置值并在标签里标注。
+
+日常工具（在安装目录下执行）：
+
+```bat
+node gateway\ccd_usage.mjs             :: 查额度（5 小时 / 本周 / 本月）并记录快照
+node gateway\ccd_usage.mjs --history    :: 历史快照
+```
+
+额度接口只认 `Authorization: Bearer <key>`，用 `x-api-key` 会 401；金额单位是
+MicroCents（÷1e8 = 美元）。
 
 ## 5. 排错
 
@@ -95,4 +106,9 @@ node setup.mjs --restore       :: 还原（删计划任务/Run 键、还原 prof
 - Windows 版**没有** `--update`（macOS 版会 `git ls-remote` 拉取自身）：更新直接 `git pull` 后重跑 `node setup.mjs`。
 - Cowork（Windows 专属标签）依赖 `.msix` 安装包；`.exe` 版没有，profile 里已 `coworkTabEnabled=false` 降级。
 - 桌面端升级后若调整 3P schema 或模型名校验，重跑 `node setup.mjs` 重新生成 profile 即可（备份里记了安装时的版本）。
+- 路由与额度能力已与 macOS 版对齐（动态发现、协议白名单、非对话模型排除、effort 分档、`ccd_usage.mjs`）。
+- **未实现**：`probe` 逐个探通（`free_scan.probe` 在 Windows 版被忽略，始终信任目录），
+  以及 `ccd-key` 一类的一键换 Key 脚本（手动改 `%USERPROFILE%\.claude-desktop-opencode\config.json` 或重跑 `node setup.mjs --key`）。
+- Exa MCP 需手动注册：在 `%APPDATA%\Claude-3p\claude_desktop_config.json` 里加 stdio 形态的 `mcpServers.exa`
+  （只接受 `command`/`args`/`env`，写 `type:"http"` 会被判 invalid），或参考 `desktop/mcp/setup-exa-mcp.sh` 的逻辑手工配置。
 - 日志一律脱敏：只记录路由名、改写后的模型、状态码、耗时与**上游错误体片段**，不记录 Key 与请求正文。
