@@ -103,7 +103,20 @@ install_files() {
   [ -d "$GATEWAY_SRC" ] || die "缺少 gateway/ 目录（请从仓库运行本脚本）。"
   mkdir -p "$GATEWAY_DIR"
   cp "$GATEWAY_SRC"/*.py "$GATEWAY_DIR/"
+  if [ -f "$GATEWAY_SRC/ccd_key.sh" ]; then
+    cp "$GATEWAY_SRC/ccd_key.sh" "$GATEWAY_DIR/ccd_key.sh"
+    chmod +x "$GATEWAY_DIR/ccd_key.sh"
+  fi
   ok "网关代码：$GATEWAY_DIR"
+}
+
+install_helpers() {
+  # 把日常命令挂到 ~/bin，方便直接敲 ccd-key / ccd-usage
+  local bindir="$HOME/bin"
+  mkdir -p "$bindir" || { warn "无法创建 $bindir，跳过命令软链"; return 0; }
+  [ -f "$GATEWAY_DIR/ccd_key.sh" ] && ln -sf "$GATEWAY_DIR/ccd_key.sh" "$bindir/ccd-key"
+  [ -f "$GATEWAY_DIR/ccd_usage.py" ] && ln -sf "$GATEWAY_DIR/ccd_usage.py" "$bindir/ccd-usage"
+  ok "命令软链：$bindir/ccd-key、$bindir/ccd-usage（确保 $bindir 在 PATH 中）"
 }
 
 install_agent() {
@@ -175,6 +188,7 @@ do_install() {
   detect_env
   ensure_backup
   install_files
+  install_helpers
   config_cli show --require-key >/dev/null 2>&1 || ask_key
   [ -n "${OPENCODE_EFFORT:-}" ] && config_cli write --effort "$OPENCODE_EFFORT" >/dev/null
   [ -n "${OPENCODE_LOCAL_TITLE:-}" ] && config_cli write --local-title "$OPENCODE_LOCAL_TITLE" >/dev/null

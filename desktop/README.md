@@ -59,23 +59,50 @@ https://opencode.ai/zen/go/v1/messages
 
 ## 2. 模型映射
 
-桌面端选择器显示的是下面的 label，实际请求发到上游时会被改写成右侧模型：
+列表不是写死的，而是**每次启动向网关要一次**：3P profile 里不写 `inferenceModels`，
+网关的 `/v1/models` 直接反映上游 `GET /v1/models` 的当前目录。换 key、上游上新模型，
+重启 Desktop 后自动出现，不用改配置。
 
-| 桌面端条目（Anthropic 名） | 选择器显示 | 上游真实模型 | 推理强度 |
-|---|---|---|---|
-| `claude-sonnet-4-5` | DeepSeek V4.1 Flash · max | `deepseek-v4.1-flash` | `max` |
-| `claude-opus-4-5` | DeepSeek V4 Pro | `deepseek-v4-pro` | `max` |
-| `claude-haiku-4-5` | DeepSeek V4 Flash | `deepseek-v4-flash` | `max` |
-| `claude-sonnet-4-5[1m]` | DeepSeek V4.1 Flash · max · 1M | `deepseek-v4.1-flash` | `max` |
-| `claude-opus-4-5[1m]` | DeepSeek V4 Pro · 1M | `deepseek-v4-pro` | `max` |
-| `claude-haiku-4-5[1m]` | DeepSeek V4 Flash · 1M | `deepseek-v4-flash` | `max` |
+### 2.1 只收录"真能对话"的模型
 
-**缩放上下文就用 `[1m]` 那一档**（下面 §7 有完整推理）：`[1m]` 是 Claude Code 内置的 1M 别名，
-由网关自动为每条路由派生，无需手写配置；CLI 发请求前会把它去掉，所以上游完全感知不到。
-长会话建议选带 `· 1M` 的档位，否则自动压缩会按 200K 窗口在 **每 ~16.8 万 tokens** 触发一次。
+上游目录里 30+ 个模型，并非都支持 Anthropic `/v1/messages`。网关按厂商过滤：
 
-**默认槽位（Sonnet）就是 `deepseek-v4.1-flash` + `max`**，开箱即用。
-三个槽位都能通过 `--effort` 统一改强度，或直接编辑 `~/.claude-desktop-opencode/config.json` 里的 `routes`。
+```json
+"protocol_families": ["claude", "deepseek", "kimi", "minimax", "qwen", "hy"]
+```
+
+| 支持 | 不支持（400 `ModelProtocolUnsupported`） |
+|---|---|
+| `claude` `deepseek` `kimi` `minimax` `qwen` `hy` | `gpt` `gemini` `grok` `glm` `mimo` `longcat` `muse` `omen` `step` `beam` |
+
+上游补充协议支持后，把厂商名加进这个数组即可。另有 `exclude_keywords`（默认 `["embedding"]`）
+排除向量/重排等非对话模型。
+
+### 2.2 路由名的三条硬约束
+
+路由名同时要满足：① 通过 Desktop 的厂商词/家族词校验（不得含 `deepseek|minimax|…`，
+必须含 `claude|sonnet|opus|haiku|fable|mythos|anthropic`）；② 不与发布目录的规范 id 撞名，
+否则官方名会盖掉显示名；③ 最好是 Claude Code CLI 认识的，否则会按 200k 上下文处理并告警。
+
+因此新模型优先分配 `claude-mythos-*` / `claude-fable-*` 系列，池子用尽后回退 `claude-mythos-N`。
+
+### 2.3 默认模型与 effort
+
+`claude-sonnet-4-5` 固定占用 Sonnet 槽位（Desktop 会记住用户选择，改名会让旧选择失效），
+指向 `deepseek-v4.1-flash` + `effort=max`。
+
+| 路由名族 | effort 行为 |
+|---|---|
+| `claude-mythos-*` / `claude-fable-*` | Desktop 给完整五档（low…max），按用户选择透传 |
+| 其它（如 `claude-sonnet-4-5`） | Desktop 只给 thinking 模式，强制用配置值，标签里标注 `· max` |
+
+### 2.4 1M 上下文
+
+路由声明 `supports1m: true` 后，由 **Desktop 自己**生成 `[1m]` 条目（同一上游模型加
+`context-1m-2025-08-07` beta 头），网关不需要为它单开路由。选择器里条目数因此翻倍。
+
+长会话请选带 1M 的档位，否则自动压缩会按 200K 窗口在每 ~16.7 万 tokens 触发一次
+（压缩点算法见 §9）。
 
 ---
 
@@ -128,6 +155,9 @@ POST /v1/messages claude-sonnet-4-5 -> deepseek-v4.1-flash effort=max status=200
 | `bash setup-desktop-opencode.sh --local-title on` | 标题请求改为网关本地应答（默认 `off`） |
 | `bash setup-desktop-opencode.sh --restore` | 还原到安装前状态并移除 LaunchAgent |
 | `bash setup-desktop-opencode.sh --update` | 从 GitHub 拉取最新脚本并重新部署 |
+| `ccd-key sk-xxxx` | 换上游 Key：写配置 → 清路由缓存 → 重启网关 → 打印路由表 |
+| `ccd-usage` | 查 OpenCode 额度（5 小时 / 本周 / 本月），并与上次快照换算 $/小时 |
+| `ccd-usage --history` | 历史额度快照 |
 
 网关也可单独驱动（`--config` 可指向自定义配置文件）：
 
@@ -239,6 +269,68 @@ bash setup-desktop-opencode.sh --local-title on
 两者写不同的文件、互不影响，可以分别安装、分别还原。
 
 桌面端内置的 Chat / Projects 由 Anthropic 服务端推理，不受本方案影响，也不需要重新登录。
+
+## 10. 上下文与自动压缩
+
+窗口由 `~/.claude/settings.json` 的 `autoCompactWindow` 控制（安装脚本会写入 953000）。
+CLI 的实际算法：
+
+```js
+effectiveWindow = min(模型窗口, autoCompactWindow) − min(maxOutputTokens, 20000)
+compactAt       = effectiveWindow − 13000     // 触发压缩
+warnAt          = compactAt − 20000           // 开始提示
+blockedAt       = effectiveWindow − 3000      // 硬阻塞
+```
+
+`953000` 对应压缩点 **920,000**。注意这是**上限**：若所选中模型名 CLI 不认识、且未走
+1M 档位，窗口只有 200K，压缩点会退回 167,000。
+
+窗口开得越大，单次请求携带的上下文越大。实测 920K 窗口下平均每次调用约 33 万 token，
+把窗口降到 200K 可把 token 消耗压到约 30%——这是额度紧张时最有效的一个旋钮。
+
+## 11. 额度监控
+
+OpenCode 有两个接口，**都只认 `Authorization: Bearer <key>`**（用 `x-api-key` 会 401）：
+
+| 接口 | 返回 |
+|---|---|
+| `/zen/go/v1/usage` | 百分比（rolling / weekly / monthly） |
+| `/console/api/go/status` | **绝对值** `usedMicroCents` / `limitMicroCents`，含五小时窗口 |
+
+`MicroCents ÷ 1e8 = 美元`。没有逐条请求日志（`/v1/logs` 为 404），所以"某小时花了多少"
+要用 `ccd-usage` 快照算差值。实测参考：约 **$0.18 / 百万 token**（绝大部分是 cache_read）。
+
+**不同 key 可能是不同账号**，额度互不相通。切换后旧基线会失真，因此快照按账号归档：
+`usage-log.csv`（当前）与 `usage-log.account-*.csv`（历史）。
+
+## 12. 搜索：建议统一走 Exa
+
+内置 `web_search` 是 Anthropic 的 **server tool**，由上游代执行，实测可用性因模型而异：
+
+| 模型 | 内置 web_search |
+|---|---|
+| `claude-haiku-5-5` / `minimax-*` / `kimi-k3` | ✅ 真实搜索 |
+| `deepseek-v4.1-flash` / `qwen*` / `hy*` | ❌ 不调用 |
+
+部分模型还会**伪造** `server_tool_use` + `web_search_tool_result` 块，看起来像结果实际是编的。
+因此建议统一接 Exa MCP，并在 `~/.claude/CLAUDE.md` 里写死"联网检索一律用 Exa"。
+
+Exa MCP 注册在 `claude_desktop_config.json`，注意该文件**只接受 stdio**：
+
+```json
+"mcpServers": {
+  "exa": {
+    "command": "<install>/mcp/exa/exa-mcp",
+    "args": [],
+    "env": { "EXA_API_KEY": "<your-key>" }
+  }
+}
+```
+
+写 `type:"http"` 或 `url` 会被判定为 invalid 并整条丢弃（启动时报
+"Some MCP servers couldn't be loaded"）。
+
+更完整的机制说明、能力矩阵与排错表见 [`docs/CONFIG.md`](docs/CONFIG.md)。
 
 ## License
 
